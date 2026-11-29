@@ -272,6 +272,12 @@ class CommonChallenge:
             current_next_image = None
             # 跟踪图片连续出现次数
             consecutive_count = {}
+            # 真「连续」语义的参照：上一张命中的图（换了图计数自动清零）。
+            # 旧实现按累计总数计——健康流程里同一张图间隔命中也会累到 5 次误杀
+            # （实测契灵探查 jieshu 第 5 次累计命中就强停了正常循环）；而
+            # is_challenge_start 每次清零又把卡死保护废掉（dz 灰色挑战连点
+            # 232 次烧掉 150 次次数）。两个方向都在这次一起改掉。
+            last_matched_key = None
             # 跟踪开始识别下一个图片的时间
             next_image_start_time = None
             # 链等待复检标记：每个等待段只复检一次（对哪个 next 做过复检）
@@ -418,7 +424,10 @@ class CommonChallenge:
                                     stop_time=info.get('stop_time')
                                 ):
                                     acted = True
-                                    # 增加连续出现次数（重试次数由同一张图的连续命中次数推导）
+                                    # 真「连续」语义：换了图就清零再累计
+                                    if matched_key != last_matched_key:
+                                        consecutive_count[matched_key] = 0
+                                    last_matched_key = matched_key
                                     count = consecutive_count.get(matched_key, 0) + 1
                                     consecutive_count[matched_key] = count
 
@@ -442,17 +451,15 @@ class CommonChallenge:
                                             logger.progress(i, self.times)
                                         except Exception:
                                             pass
-                                        # 挑战开始时重置连续出现次数
-                                        consecutive_count = {}
+                                        # is_challenge_start 不再清零连续计数：起点图自己
+                                        # 卡住时（灰按钮反复命中）清零会让预算永远到不了 5，
+                                        # 卡死保护失效。换图清零已由上面的真「连续」语义处理。
                                     # 更新下一个图片
                                     current_next_image = info['next_image']
                                     # 新的等待段允许重新复检
                                     _chain_rechecked_for = None
                                     # 重置开始时间
                                     next_image_start_time = None
-                                    # 切换到不同图片时重置连续出现次数（原实现引用了未定义的 key）
-                                    if current_next_image != matched_key:
-                                        consecutive_count = {}
                             except Exception as e:
                                 logger.warning(f"处理图片 {matched_key} 失败: {e}")
                 else:
@@ -482,7 +489,10 @@ class CommonChallenge:
                                         click_wait_max=info['click_wait_max']
                                     ):
                                         acted = True
-                                        # 增加连续出现次数（重试次数由同一张图的连续命中次数推导）
+                                        # 真「连续」语义：换了图就清零再累计
+                                        if key != last_matched_key:
+                                            consecutive_count[key] = 0
+                                        last_matched_key = key
                                         count = consecutive_count.get(key, 0) + 1
                                         consecutive_count[key] = count
 
@@ -506,17 +516,13 @@ class CommonChallenge:
                                                 logger.progress(i, self.times)
                                             except Exception:
                                                 pass
-                                            # 挑战开始时重置连续出现次数
-                                            consecutive_count = {}
+                                            # is_challenge_start 不再清零连续计数（同上）
                                         # 更新下一个图片
                                         current_next_image = info['next_image']
                                         # 新的等待段允许重新复检
                                         _chain_rechecked_for = None
                                         # 重置开始时间
                                         next_image_start_time = None
-                                        # 切换到不同图片时重置连续出现次数
-                                        if current_next_image and current_next_image != key:
-                                            consecutive_count = {}
                                         # 识别到图片后跳出循环
                                         break
                                 except Exception as e:

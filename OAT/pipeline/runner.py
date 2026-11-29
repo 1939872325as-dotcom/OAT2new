@@ -54,6 +54,10 @@ class PipelineRunner:
         self.current_task: Optional[Task] = None
         self._last_matched_task: Optional[Task] = None
         self._last_matched_task_name: Optional[str] = None
+        # 连续命中预算用尽的闩：_should_abort 触发后由 run() 检查并真正结束挑战
+        # （旧版只打「强制停止」日志然后继续空点——实测 dz 灰色挑战被连点 232 次、
+        #   烧掉 150 次挑战次数）。
+        self._abort_requested = False
 
         # 共享识别帧：一轮内所有任务的识别阶段复用同一帧截图（原来每任务各抓一帧，
         # PrintWindow ~0.7s / BitBlt ~0.1s，任务多时空转一轮光截图就占掉大头）。
@@ -131,9 +135,16 @@ class PipelineRunner:
                         if self._process_non_global_tasks():
                             acted = True
                 else:
-                    # 并行模式：一帧内并发识别全部配置（整帧 OCR 一次 + 模板池并行），
+                    # 并行扫描：一帧内并发识别全部配置（整帧 OCR 一次 + 模板池并行），
                     # 按「全局 > 流程链下一张 > 其余」择优点击
                     acted = self._process_round()
+
+                if self._abort_requested:
+                    # 连续命中预算用尽 = 同一张图反复命中、点击没有推进画面。
+                    # 强制停止必须真的停（旧版只打日志然后继续空点——实测 dz 灰色
+                    # 挑战被连点 232 次、烧掉 150 次挑战次数）。
+                    logger.error("连续命中预算用尽，结束本次挑战")
+                    return False
 
                 if acted:
                     active = self._get_last_matched()
@@ -144,7 +155,10 @@ class PipelineRunner:
                             logger.progress(i, times)
                         except Exception:
                             pass
-                        self.consecutive_count.clear()
+                        # 连续计数在这里清零会废掉卡死保护：起点图自己卡住时
+                        # （实测 dz 灰色挑战被连点 232 次、烧掉 150 次挑战次数），
+                        # 每次命中都清零，预算永远到不了 5。真「连续」语义由
+                        # _update_consecutive 在任务切换时自行清零。
                         self.retry_count = 0
                 # 只有「一张图都没匹配到」时才在这里节流（暂停不计入，停止则干净退出）。
                 # 匹配到图时节奏已由该图的「点击后随机等待」负责，这里不再叠加 ——
@@ -760,6 +774,11 @@ class PipelineRunner:
         return None
 
     def _update_consecutive(self, task_name: str) -> None:
+        # 真「连续」语义：换了任务就把计数清零。旧实现按累计总数计（健康流程里
+        # 同一张图间隔命中也会累到 5 次误杀），而起点任务每轮清空又把卡死保护
+        # 完全废掉——两个方向都是错的。
+        if task_name != self._last_matched_task_name:
+            self.consecutive_count[task_name] = 0
         self.consecutive_count[task_name] = self.consecutive_count.get(task_name, 0) + 1
 
     def _should_abort(self, task_name: str) -> bool:
@@ -772,11 +791,13 @@ class PipelineRunner:
             budget = 5
         if count >= budget:
             logger.error(f"图片 {task_name} 已连续出现{budget}次，强制停止")
+            self._abort_requested = True
             return True
         if count >= 2:
             self.retry_count += 1
             if self.retry_count >= budget:
                 logger.error(f"重试{budget}次后图片 {task_name} 仍然存在，结束挑战")
+                self._abort_requested = True
                 return True
         return False
 
