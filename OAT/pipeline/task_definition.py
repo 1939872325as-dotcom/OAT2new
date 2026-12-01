@@ -56,8 +56,10 @@ class Task:
     timeout: int = 15
     max_retries: int = 5
 
-    # 同一任务连续匹配预算（达到即判停；结算等长驻界面可调大，如 zuihou=20）
-    max_consecutive: int = 5
+    # 同一任务连续匹配预算（达到即判停）。**默认 0 = 不限制**：
+    # 有些场景就是要等同一张图反复出现、点几次才推进（实测斗技「确定」连点等匹配），
+    # 限制次数会误杀正常流程。需要保护的图在配置里写 max_consecutive（>0 才启用）。
+    max_consecutive: int = 0
 
     # 停止点击（出现图片停止点击）：命中任一停止图时，本轮不执行该任务的动作，
     # 按停止时间等待后按「未匹配」处理。停止图路径相对 mode 目录。
@@ -73,12 +75,12 @@ class Task:
 
 
 def _parse_max_consecutive(raw) -> int:
-    """连续匹配预算解析：非法/<=0 → 5"""
+    """连续匹配预算解析：0/负数/非法 → 0（不限制）；>0 才启用保护"""
     try:
         v = int(raw)
     except (ValueError, TypeError):
-        return 5
-    return v if v > 0 else 5
+        return 0
+    return max(0, v)
 
 
 def _parse_duration(raw) -> Optional[float]:
@@ -144,7 +146,7 @@ def parse_pipeline(pipeline_data: dict) -> List[Task]:
             action=action,
             timeout=item.get("timeout", 15),
             max_retries=item.get("max_retries", 5),
-            max_consecutive=_parse_max_consecutive(item.get("max_consecutive", 5)),
+            max_consecutive=_parse_max_consecutive(item.get("max_consecutive", 0)),
         )
         task.click_wait_min, task.click_wait_max = _parse_wait_range(
             item.get("click_wait_min"), item.get("click_wait_max"))

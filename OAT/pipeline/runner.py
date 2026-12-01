@@ -784,11 +784,19 @@ class PipelineRunner:
     def _should_abort(self, task_name: str) -> bool:
         count = self.consecutive_count.get(task_name, 0)
         try:
-            budget = int(getattr(self._task_map.get(task_name), "max_consecutive", 5))
+            budget = int(getattr(self._task_map.get(task_name), "max_consecutive", 0))
         except (ValueError, TypeError, AttributeError):
-            budget = 5
+            budget = 0
+        # 0/负数 = 不限制（默认）。有些场景就是要等同一张图反复出现、点几次才推进
+        # （实测斗技「确定」连点等匹配），限制次数会误杀正常流程。
+        # 需要保护的图在配置里写 max_consecutive（>0 才启用）。
         if budget <= 0:
-            budget = 5
+            if count == 20:
+                _t = self._task_map.get(task_name)
+                logger.warning(
+                    f"图片 {getattr(_t, 'display', None) or task_name} 已连续命中 {count} 次，"
+                    f"疑似空点（灰按钮/弹窗盖住）；如需保护请在图片配置里设 max_consecutive")
+            return False
         if count >= budget:
             logger.error(f"图片 {task_name} 已连续出现{budget}次，强制停止")
             self._abort_requested = True

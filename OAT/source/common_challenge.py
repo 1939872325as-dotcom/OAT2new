@@ -117,7 +117,10 @@ class CommonChallenge:
                     # 停止点击（出现图片停止点击）：命中任一停止图则本轮不点击该图
                     'stop_click_enabled': v.get('stop_click_enabled', False),
                     'stop_images': v.get('stop_images', []) or [],
-                    'stop_time': v.get('stop_time', None)
+                    'stop_time': v.get('stop_time', None),
+                    # 连续命中预算：0/缺省 = 不限制（有些场景就是要等同一张图
+                    # 反复出现、点几次才推进）；>0 才启用强制停止
+                    'max_consecutive': v.get('max_consecutive', 0)
                 }
             else:
                 # 兼容旧格式
@@ -138,7 +141,8 @@ class CommonChallenge:
                     'click_wait_max': None,
                     'stop_click_enabled': False,
                     'stop_images': [],
-                    'stop_time': None
+                    'stop_time': None,
+                    'max_consecutive': 0
                 }
             
             self.image_paths[k] = path
@@ -431,16 +435,24 @@ class CommonChallenge:
                                     count = consecutive_count.get(matched_key, 0) + 1
                                     consecutive_count[matched_key] = count
 
-                                    # 检查连续出现次数
-                                    if count == 2:
-                                        logger.warning(f"警告：图片 {matched_key} 已连续出现2次，开始计数重试")
-                                    elif count >= 5:
-                                        logger.error(f"错误：图片 {matched_key} 已连续出现5次，强制停止挑战")
-                                        return False
-
-                                    # 重试提示：从第2次连续命中起计数，第5次在上方强制停止
-                                    if count >= 2:
-                                        logger.info(f"重试次数：{count - 1}/5")
+                                    # 连续预算：默认 0 = 不限制（有些场景就是要等同一张图
+                                    # 反复出现、点几次才推进，限制次数会误杀正常流程）。
+                                    # 需要保护的图在配置里写 max_consecutive（>0 才启用）。
+                                    _budget = int(info.get('max_consecutive') or 0)
+                                    if _budget > 0:
+                                        if count == 2:
+                                            logger.warning(f"警告：图片 {matched_key} 已连续出现2次，开始计数重试")
+                                        elif count >= _budget:
+                                            logger.error(f"错误：图片 {matched_key} 已连续出现{_budget}次，强制停止挑战")
+                                            return False
+                                        if count >= 2:
+                                            logger.info(f"重试次数：{count - 1}/{_budget}")
+                                    elif count == 20:
+                                        # 只提醒不停止：同一张图连续 20 次命中，多半是空点
+                                        # （灰按钮/弹窗盖住），建议配停止点击或换模板
+                                        logger.warning(
+                                            f"图片 {matched_key} 已连续命中 {count} 次，疑似空点"
+                                            f"（如需保护请在图片配置里设 max_consecutive）")
                                     
                                     if info['message']:
                                         logger.info(info['message'])
@@ -496,16 +508,20 @@ class CommonChallenge:
                                         count = consecutive_count.get(key, 0) + 1
                                         consecutive_count[key] = count
 
-                                        # 检查连续出现次数
-                                        if count == 2:
-                                            logger.warning(f"警告：图片 {key} 已连续出现2次，开始计数重试")
-                                        elif count >= 5:
-                                            logger.error(f"错误：图片 {key} 已连续出现5次，强制停止挑战")
-                                            return False
-
-                                        # 重试提示：从第2次连续命中起计数，第5次在上方强制停止
-                                        if count >= 2:
-                                            logger.info(f"重试次数：{count - 1}/5")
+                                        # 连续预算：默认 0 = 不限制（同上）
+                                        _budget = int(info.get('max_consecutive') or 0)
+                                        if _budget > 0:
+                                            if count == 2:
+                                                logger.warning(f"警告：图片 {key} 已连续出现2次，开始计数重试")
+                                            elif count >= _budget:
+                                                logger.error(f"错误：图片 {key} 已连续出现{_budget}次，强制停止挑战")
+                                                return False
+                                            if count >= 2:
+                                                logger.info(f"重试次数：{count - 1}/{_budget}")
+                                        elif count == 20:
+                                            logger.warning(
+                                                f"图片 {key} 已连续命中 {count} 次，疑似空点"
+                                                f"（如需保护请在图片配置里设 max_consecutive）")
                                         
                                         if info['message']:
                                             logger.info(info['message'])
